@@ -10,7 +10,9 @@ broadcaster.start();
 broadcaster.pools.start();
 broadcaster.briefings.start();
 
-fastify.listen({ port: env.port, host: '127.0.0.1' }, (err, address) => {
+const host = process.env.HOST || (env.production ? '0.0.0.0' : '127.0.0.1');
+
+fastify.listen({ port: env.port, host }, (err, address) => {
   if (err) {
     console.error(err);
     process.exit(1);
