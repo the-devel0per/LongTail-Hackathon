@@ -33,7 +33,22 @@ function detectSwapIntent(prompt, selected) {
 }
 
 export async function buildStructuredContext(prompt, snapshot, swapPair = {}) {
-  const rwa = await analyzeRwaMarkets(snapshot);
+  const goldQuestion = /\b(?:paxg|gold|xaum)\b/i.test(prompt);
+  const poolQuestion = /\b(?:pools?|reserves?|liquidity|depth)\b/i.test(prompt);
+  const investigationQuestion = /\b(?:investigat\w*|anomal\w*|alerts?|venues?|price gaps?|signals?|reports?|divergenc\w*|unusual|why|what happened)\b/i.test(prompt);
+  const pairToQuote = goldQuestion || investigationQuestion ? null : detectSwapIntent(prompt, swapPair);
+
+  const [rwa, discoveryResult, quoteResult] = await Promise.all([
+    analyzeRwaMarkets(snapshot),
+    discoverRwaAssets(false).catch(() => null),
+    pairToQuote
+      ? (pairToQuote.selected
+          ? quoteFor({ inputMint: swapPair.inputMint, key: swapPair.assetKey, amount: pairToQuote.amountUi })
+          : fetchJupiterQuote({ fromSymbol: pairToQuote.fromToken, toSymbol: pairToQuote.toToken, amountUi: pairToQuote.amountUi })
+        ).then((q) => ({ ok: true, q })).catch((err) => ({ ok: false, err }))
+      : Promise.resolve(null),
+  ]);
+
   const anomalies = snapshot?.anomalies ?? [];
   const toolsUsed = [
     ...new Set(Object.values(snapshot?.assets ?? {}).filter(a => a.available)
@@ -47,43 +62,31 @@ export async function buildStructuredContext(prompt, snapshot, swapPair = {}) {
 
   let topRwas = [];
   let rwaCategoryCounts = {};
-  try {
-    const discovery = await discoverRwaAssets(false);
-    if (discovery?.ok && Array.isArray(discovery.assets)) {
-      toolsUsed.push('Top 50 RWA Explorer');
-      topRwas = discovery.assets.filter(a => {
-        const age = Date.now() - Date.parse(a.lastUpdated);
-        return !discovery.stale && age >= 0 && age < env.staleThresholdMs;
-      }).map((a) => ({
-        lastUpdated: a.lastUpdated,
-        id: a.id,
-        ...marketEvidence(a.id, a.symbol, a.priceUsd),
-        symbol: a.symbol,
-        name: a.name,
-        category: a.category,
-        priceUsd: a.priceUsd,
-        change24hPct: a.change24hPct,
-        volume24hUsd: a.volume24hUsd,
-      }));
-      for (const a of discovery.assets) {
-        rwaCategoryCounts[a.category] = (rwaCategoryCounts[a.category] || 0) + 1;
-      }
+  if (discoveryResult?.ok && Array.isArray(discoveryResult.assets)) {
+    toolsUsed.push('Top 50 RWA Explorer');
+    topRwas = discoveryResult.assets.filter(a => {
+      const age = Date.now() - Date.parse(a.lastUpdated);
+      return !discoveryResult.stale && age >= 0 && age < env.staleThresholdMs;
+    }).map((a) => ({
+      lastUpdated: a.lastUpdated,
+      id: a.id,
+      ...marketEvidence(a.id, a.symbol, a.priceUsd),
+      symbol: a.symbol,
+      name: a.name,
+      category: a.category,
+      priceUsd: a.priceUsd,
+      change24hPct: a.change24hPct,
+      volume24hUsd: a.volume24hUsd,
+    }));
+    for (const a of discoveryResult.assets) {
+      rwaCategoryCounts[a.category] = (rwaCategoryCounts[a.category] || 0) + 1;
     }
-  } catch {
-    // Non-fatal: continue with core snapshot
   }
 
   let jupiterQuoteSummary = null;
-  const goldQuestion = /\b(?:paxg|gold|xaum)\b/i.test(prompt);
-  const poolQuestion = /\b(?:pools?|reserves?|liquidity|depth)\b/i.test(prompt);
-  const investigationQuestion = /\b(?:investigat\w*|anomal\w*|alerts?|venues?|price gaps?|signals?|reports?|divergenc\w*|unusual|why|what happened)\b/i.test(prompt);
-  const pairToQuote = goldQuestion || investigationQuestion ? null : detectSwapIntent(prompt, swapPair);
-
-  if (pairToQuote) {
-    try {
-      const q = pairToQuote.selected ? await quoteFor({inputMint:swapPair.inputMint,key:swapPair.assetKey,
-        amount:pairToQuote.amountUi}) : await fetchJupiterQuote({ fromSymbol: pairToQuote.fromToken,
-        toSymbol: pairToQuote.toToken, amountUi: pairToQuote.amountUi });
+  if (quoteResult) {
+    if (quoteResult.ok) {
+      const q = quoteResult.q;
       toolsUsed.push('Jupiter Swap Quote');
       jupiterQuoteSummary = {
         routeAvailable: q.routeAvailable,
@@ -97,11 +100,11 @@ export async function buildStructuredContext(prompt, snapshot, swapPair = {}) {
         slippagePct: q.slippagePct,
         routeLabel: q.routeLabel,
       };
-    } catch (err) {
+    } else {
       jupiterQuoteSummary = {
         fromToken: pairToQuote.fromToken,
         toToken: pairToQuote.toToken,
-        unavailableReason: err instanceof Error ? err.message : 'Jupiter quote unavailable',
+        unavailableReason: quoteResult.err instanceof Error ? quoteResult.err.message : 'Jupiter quote unavailable',
       };
     }
   }
@@ -301,9 +304,20 @@ const RESPONSE_SCHEMA = {
   required: ['content', 'bullets', 'recommendationText'],
 };
 
+let cachedGeminiClient = null;
+let cachedGeminiKey = '';
+
+function getGeminiClient() {
+  if (!cachedGeminiClient || cachedGeminiKey !== env.geminiApiKey) {
+    cachedGeminiClient = new GoogleGenAI({ apiKey: env.geminiApiKey });
+    cachedGeminiKey = env.geminiApiKey;
+  }
+  return cachedGeminiClient;
+}
+
 async function callGeminiProvider(prompt, history, ctx, signal) {
   if (!env.geminiApiKey) return null;
-  const ai = new GoogleGenAI({ apiKey: env.geminiApiKey });
+  const ai = getGeminiClient();
 
   const systemInstruction = [
     'You are AfterHours, a Solana RWA & Macro Intelligence analyst.',
@@ -350,6 +364,7 @@ async function callGeminiProvider(prompt, history, ctx, signal) {
           responseMimeType: 'application/json',
           responseSchema: RESPONSE_SCHEMA,
           temperature: 0.2,
+          maxOutputTokens: 512,
         },
       });
       if (candidateRes?.text) {
