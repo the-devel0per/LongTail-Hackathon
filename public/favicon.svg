@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="100%" stop-color="#0f293a"/>
+    </linearGradient>
+    <linearGradient id="gecko" x1="14" y1="12" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4ade80"/>
+      <stop offset="55%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
+  <circle cx="32" cy="32" r="22" fill="url(#gecko)" fill-opacity="0.16" stroke="url(#gecko)" stroke-width="2"/>
+  <path d="M22 39c0-9 5-16 13-16 5 0 9 3.5 9 8.5 0 4.5-3.5 7.5-8 7.5h-4.5c-2 0-3.5 1.5-3.5 3.5" stroke="url(#gecko)" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="36" cy="29" r="2.6" fill="#0b1020"/>
+  <circle cx="36.8" cy="28.3" r="0.9" fill="#ffffff"/>
+</svg>
