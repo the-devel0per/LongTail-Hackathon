@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import { readCreditBalance, restUsage } from './services/coingeckoRest.mjs';
 import { BriefingEngine } from './services/briefingEngine.mjs';
 import { InvestigationEngine } from './services/investigationEngine.mjs';
@@ -15,7 +16,22 @@ export function createApp({ history = store } = {}) {
   const secret = env.proxyToken;
   if ((env.production || secret) && secret.length < 32) throw Error('A server-side AFTERHOURS_PROXY_TOKEN of at least 32 characters is required.');
   const expected = Buffer.from('Bearer ' + secret);
-  const fastify = Fastify({ logger: false, bodyLimit: 128 * 1024 });
+  const fastify = Fastify({
+    bodyLimit: 128 * 1024,
+    logger: env.production
+      ? {
+          level: 'info',
+          redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'],
+          serializers: {
+            req(req) {
+              const pathOnly = String(req.url || '').split('?')[0];
+              const safeUrl = pathOnly.replace(/^\/api\/v1\/wallet\/[^/]+/, '/api/v1/wallet/[redacted]');
+              return { method: req.method, url: safeUrl };
+            },
+          },
+        }
+      : false,
+  });
   const broadcaster = new MarketBroadcaster();
   broadcaster.pools = new PoolMonitor();
   const engine = new InvestigationEngine(history);
@@ -55,7 +71,30 @@ export function createApp({ history = store } = {}) {
       return reply.code(204).send();
     }
 
-    const ip = request.ip || 'local';
+    if (secret) {
+      const supplied = Buffer.from(request.headers.authorization ?? '');
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+        const rawIp = request.ip || 'local';
+        const now = Date.now();
+        const unauthBucket = rateBuckets.get(rawIp) || { count: 0, resetAt: now + env.rateLimitWindowMs };
+        if (now > unauthBucket.resetAt) {
+          unauthBucket.count = 0;
+          unauthBucket.resetAt = now + env.rateLimitWindowMs;
+        }
+        unauthBucket.count += 1;
+        if (rateBuckets.size < 5000 || rateBuckets.has(rawIp)) rateBuckets.set(rawIp, unauthBucket);
+        if (unauthBucket.count > env.rateLimitMax) {
+          reply.header('Retry-After', String(Math.max(1, Math.ceil((unauthBucket.resetAt - now) / 1000))));
+          return reply.code(429).send({ ok: false, error: 'Rate limit exceeded' });
+        }
+        return reply.code(401).send({ok:false,error:'Authenticated gateway required'});
+      }
+    }
+
+    const forwarded = typeof request.headers['x-afterhours-client-ip'] === 'string'
+      ? request.headers['x-afterhours-client-ip'].trim()
+      : '';
+    const ip = isIP(forwarded) ? forwarded : (request.ip || 'local');
     const now = Date.now();
     if (now >= nextSweep) {
       for (const [key, value] of rateBuckets) if (now >= value.resetAt) rateBuckets.delete(key);
@@ -64,17 +103,16 @@ export function createApp({ history = store } = {}) {
     const bucket = rateBuckets.get(ip) || { count: 0, resetAt: now + env.rateLimitWindowMs };
     if (now > bucket.resetAt) {
       bucket.count = 0;
+      bucket.agent = 0;
       bucket.resetAt = now + env.rateLimitWindowMs;
     }
     bucket.count += 1;
+    if (rateBuckets.size >= 5000 && !rateBuckets.has(ip)) {
+      const oldestKey = rateBuckets.keys().next().value;
+      if (oldestKey !== undefined) rateBuckets.delete(oldestKey);
+    }
     rateBuckets.set(ip, bucket);
 
-    if (secret) {
-      const supplied = Buffer.from(request.headers.authorization ?? '');
-      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-        return reply.code(401).send({ok:false,error:'Authenticated gateway required'});
-      }
-    }
     if (request.routeOptions.url === '/api/v1/agent') bucket.agent = (bucket.agent ?? 0) + 1;
     if (bucket.count > env.rateLimitMax || (request.routeOptions.url === '/api/v1/agent' && bucket.agent > 12)) {
       reply.header('Retry-After', String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))));

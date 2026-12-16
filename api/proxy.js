@@ -34,6 +34,12 @@ export default async function handler(request) {
     const val = request.headers.get(name);
     if (val) headers.set(name, val);
   }
+  const clientIp =
+    request.headers.get('x-real-ip') ||
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  if (clientIp) {
+    headers.set('x-afterhours-client-ip', clientIp);
+  }
   headers.set('authorization', `Bearer ${proxyToken}`);
 
   const init = {

@@ -109,7 +109,23 @@ export function registerV1Routes(fastify, broadcaster) {
     }
   });
 
-  fastify.get('/api/v1/rwa/:id/chart', async (request, reply) => {
+  fastify.get('/api/v1/rwa/:id/chart', {
+    schema: {
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: {
+          id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-z0-9-]+$' },
+        },
+      },
+      querystring: {
+        type: 'object',
+        properties: {
+          days: { type: 'string', enum: ['1H', '1h', '1', '7', '30', '90', '365'] },
+        },
+      },
+    },
+  }, async (request, reply) => {
     try {
       const { id } = request.params;
       const days = request.query?.days || '7';
@@ -145,16 +161,31 @@ export function registerV1Routes(fastify, broadcaster) {
     };
   });
 
-  fastify.post('/api/v1/alerts/preferences', async (request, reply) => {
+  fastify.post('/api/v1/alerts/preferences', {
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          priceMoveThresholdPct: { type: 'number', minimum: 0.1, maximum: 100 },
+          rwaSpreadThresholdPct: { type: 'number', minimum: 0.1, maximum: 100 },
+          volumeSpikeMultiplier: { type: 'number', minimum: 1.1, maximum: 100 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    if (env.production) {
+      return reply.code(403).send({ ok: false, error: 'Global alert preferences cannot be modified publicly.' });
+    }
     const body = request.body || {};
     const patch = {};
-    if (typeof body.priceMoveThresholdPct === 'number' && body.priceMoveThresholdPct > 0) {
+    if (typeof body.priceMoveThresholdPct === 'number' && body.priceMoveThresholdPct >= 0.1 && body.priceMoveThresholdPct <= 100) {
       patch.priceMoveThresholdPct = body.priceMoveThresholdPct;
     }
-    if (typeof body.rwaSpreadThresholdPct === 'number' && body.rwaSpreadThresholdPct > 0) {
+    if (typeof body.rwaSpreadThresholdPct === 'number' && body.rwaSpreadThresholdPct >= 0.1 && body.rwaSpreadThresholdPct <= 100) {
       patch.rwaSpreadThresholdPct = body.rwaSpreadThresholdPct;
     }
-    if (typeof body.volumeSpikeMultiplier === 'number' && body.volumeSpikeMultiplier > 1) {
+    if (typeof body.volumeSpikeMultiplier === 'number' && body.volumeSpikeMultiplier >= 1.1 && body.volumeSpikeMultiplier <= 100) {
       patch.volumeSpikeMultiplier = body.volumeSpikeMultiplier;
     }
     if (Object.keys(patch).length === 0) {
@@ -170,7 +201,21 @@ export function registerV1Routes(fastify, broadcaster) {
     reply.header('Cache-Control', 'no-store').code(403).send({ ok: false, error: 'History is private.' })
   );
 
-  fastify.post('/api/v1/agent', async (request, reply) => {
+  fastify.post('/api/v1/agent', {
+    schema: {
+      body: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string' },
+          messages: { type: 'array', maxItems: 12 },
+          fromToken: { type: 'string', maxLength: 24 },
+          toToken: { type: 'string', maxLength: 24 },
+          assetKey: { type: 'string', maxLength: 160 },
+          inputMint: { type: 'string', maxLength: 64 },
+        },
+      },
+    },
+  }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const prompt = typeof request.body?.prompt === 'string' ? request.body.prompt.trim() : '';
     const messages = Array.isArray(request.body?.messages) ? request.body.messages.slice(-6) : [];
@@ -298,7 +343,17 @@ export function registerV1Routes(fastify, broadcaster) {
     }
   });
 
-  fastify.get('/api/v1/verification/:symbol', async (request) => {
+  fastify.get('/api/v1/verification/:symbol', {
+    schema: {
+      params: {
+        type: 'object',
+        required: ['symbol'],
+        properties: {
+          symbol: { type: 'string', minLength: 1, maxLength: 24, pattern: '^[A-Za-z0-9._-]+$' },
+        },
+      },
+    },
+  }, async (request) => {
     const snap = broadcaster.getSnapshot();
     const verification = await buildAssetVerification(request.params.symbol, snap);
     return withPool(verification, pools(), verification.assetIdentity.coingeckoId);

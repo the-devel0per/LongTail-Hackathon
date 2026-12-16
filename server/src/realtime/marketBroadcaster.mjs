@@ -9,9 +9,10 @@ import { detectMarketAnomalies } from '../services/anomalyEngine.mjs';
 import { store } from '../db/store.mjs';
 
 export class MarketBroadcaster {
-  constructor({ fetchMarkets = fetchAllMarketsRest, analyze = detectMarketAnomalies } = {}) {
+  constructor({ fetchMarkets = fetchAllMarketsRest, analyze = detectMarketAnomalies, maxClients = 200 } = {}) {
     this.fetchMarkets = fetchMarkets;
     this.analyze = analyze;
+    this.maxClients = maxClients;
     this.clients = new Set();
     this.assets = {};
     this.anomalies = [];
@@ -201,11 +202,13 @@ export class MarketBroadcaster {
   }
 
   addSseClient(reply) {
+    if (this.clients.size >= this.maxClients) return false;
     this.clients.add(reply);
     reply.raw.on('close', () => {
       this.clients.delete(reply);
     });
     reply.raw.write(`event: snapshot\ndata: ${JSON.stringify(this.getSnapshot())}\n\n`);
+    return true;
   }
 
   broadcast(eventName, payload) {

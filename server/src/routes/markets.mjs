@@ -20,6 +20,9 @@ export function registerMarketRoutes(fastify, broadcaster) {
   });
 
   fastify.get('/api/markets/stream', (request, reply) => {
+    if (broadcaster.clients.size >= broadcaster.maxClients) {
+      return reply.code(503).send({ ok: false, error: 'Too many active stream connections' });
+    }
     reply.hijack();
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -40,6 +43,9 @@ export function registerMarketRoutes(fastify, broadcaster) {
       clearInterval(heartbeat);
     });
 
-    broadcaster.addSseClient(reply);
+    if (!broadcaster.addSseClient(reply)) {
+      clearInterval(heartbeat);
+      reply.raw.end();
+    }
   });
 }
